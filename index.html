@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>日本株 セクター別ヒートマップ</title>
+  <style>
+    :root { --bg:#0b1018; --panel:#131b26; --line:#233044; --text:#e6edf5; --muted:#93a4b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); padding:16px; }
+    h1 { margin:0 0 4px; font-size:20px; }
+    .sub { color:var(--muted); font-size:12px; margin-bottom:12px; }
+    .bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    input, button { border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); padding:8px 12px; font-size:14px; }
+    input { flex:1 1 200px; }
+    button { cursor:pointer; }
+    button.primary { background:#1d6fe8; border-color:#1d6fe8; font-weight:600; }
+    .chips { display:flex; gap:8px; overflow-x:auto; padding-bottom:8px; margin-bottom:14px; }
+    .chip { white-space:nowrap; border-radius:999px; padding:6px 12px; font-size:13px; border:1px solid var(--line); background:var(--panel); color:var(--text); cursor:pointer; }
+    .chip.active { background:#1d6fe8; border-color:#1d6fe8; }
+    .sec { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:14px; }
+    .sec-head { display:flex; justify-content:space-between; font-weight:700; margin-bottom:10px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(112px,1fr)); gap:8px; }
+    .tile { display:block; text-decoration:none; color:var(--text); border-radius:10px; padding:10px; background:#1c2736; border:1px solid rgba(255,255,255,.08); }
+    .top { display:flex; justify-content:space-between; font-size:12px; font-weight:700; }
+    .name { font-size:13px; font-weight:700; margin-top:6px; }
+    .tag { font-size:11px; color:var(--muted); margin-top:2px; }
+    dialog { width:min(540px,92vw); border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
+    textarea { width:100%; height:180px; margin:8px 0; border-radius:8px; border:1px solid var(--line); background:#0b1018; color:var(--text); padding:8px; }
+  </style>
+</head>
+<body>
+  <h1>日本株 セクター別ヒートマップ</h1>
+  <div id="status" class="sub">chg.json 待機中...</div>
+
+  <div class="bar">
+    <input id="q" type="search" placeholder="銘柄名・コードで検索..." />
+    <button id="btnJson" class="primary" type="button">JSON反映</button>
+    <button id="btnReload" type="button">再読込</button>
+    <button id="btnReset" type="button">リセット</button>
+  </div>
+
+  <div id="chips" class="chips"></div>
+  <div id="app"></div>
+
+  <dialog id="dlg">
+    <strong>chg.json 形式のJSONを貼り付け</strong>
+    <textarea id="jsonInput" placeholder='{"updated_at":"2026-12-26 15:40 JST","rates":{"8035":1.25}}'></textarea>
+    <div class="bar" style="justify-content:flex-end;margin:0;">
+      <button id="dlgCancel" type="button">閉じる</button>
+      <button id="dlgApply" class="primary" type="button">反映</button>
+    </div>
+  </dialog>
+
+  <script>
+    const SECTORS = [
+      { name: "半導体・電気機器", items: [
+        ["8035","東京エレクトロン","製造装置"],["6857","アドバンテスト","テスター"],["6146","ディスコ","切断装置"],
+        ["6920","レーザーテック","検査装置"],["6501","日立製作所","総合電機/IT"],["285A","キオクシア","NAND/メモリ"]
+      ]},
+      { name: "宇宙・航空宇宙", items: [
+        ["186A","アストロスケール","デブリ除去"],["9348","ispace","月面探査"],["5595","QPS研究所","SAR衛星"],
+        ["290A","Synspective","SAR衛星"],["7011","三菱重工業","ロケット/防衛"],["7013","IHI","宇宙機器"]
+      ]},
+      { name: "情報・通信・IT", items: [["9984","ソフトバンクG","投資/通信"]]},
+      { name: "医薬品・バイオ", items: [["2160","ジーエヌアイG","創薬/バイオ"]]}
+    ];
+
+    let rates = {};
+    let activeSector = "すべて";
+    let query = "";
+
+    function heatColor(pct) {
+      if (typeof pct !== "number" || Number.isNaN(pct)) return "#1c2736";
+      const c = Math.max(-5, Math.min(5, pct));
+      const alpha = 0.22 + (Math.abs(c) / 5) * 0.58;
+      return c >= 0 ? `rgba(22,163,74,${alpha.toFixed(2)})` : `rgba(220,38,38,${alpha.toFixed(2)})`;
+    }
+
+    function fmtPct(pct) {
+      if (typeof pct !== "number" || Number.isNaN(pct)) return "--";
+      return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+    }
+
+    function renderChips() {
+      const names = ["すべて", ...SECTORS.map(s => s.name)];
+      const el = document.getElementById("chips");
+      el.innerHTML = "";
+      names.forEach(n => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip" + (n === activeSector ? " active" : "");
+        b.textContent = n;
+        b.onclick = () => { activeSector = n; renderChips(); render(); };
+        el.appendChild(b);
+      });
+    }
+
+    function render() {
+      const app = document.getElementById("app");
+      const k = query.trim().toLowerCase();
+      app.innerHTML = "";
+      SECTORS
+        .filter(s => activeSector === "すべて" || s.name === activeSector)
+        .forEach(sec => {
+          const filtered = sec.items.filter(([code, name, tag]) =>
+            !k || code.toLowerCase().includes(k) || name.toLowerCase().includes(k) || tag.toLowerCase().includes(k)
+          );
+          if (!filtered.length) return;
+          const card = document.createElement("section");
+          card.className = "sec";
+          card.innerHTML = `<div class="sec-head"><span>${sec.name}</span><span>${filtered.length} 銘柄</span></div>`;
+          const grid = document.createElement("div");
+          grid.className = "grid";
+          filtered.forEach(([code, name, tag]) => {
+            const p = rates[code];
+            const a = document.createElement("a");
+            a.className = "tile";
+            a.style.background = heatColor(p);
+            a.href = `https://jp.tradingview.com/chart/?symbol=TSE%3A${encodeURIComponent(code)}`;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.innerHTML = `<div class="top"><span>${code}</span><span>${fmtPct(p)}</span></div><div class="name">${name}</div><div class="tag">${tag}</div>`;
+            grid.appendChild(a);
+          });
+          card.appendChild(grid);
+          app.appendChild(card);
+        });
+    }
+
+    async function loadChg() {
+      const status = document.getElementById("status");
+      try {
+        const res = await fetch(`./chg.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(res.status);
+        const data = await res.json();
+        rates = data.rates || {};
+        status.textContent = `更新: ${data.updated_at || "取得済み"}（${Object.keys(rates).length}銘柄）`;
+      } catch {
+        status.textContent = "chg.json 待機中（Actions実行で自動生成されます）";
+      }
+      render();
+    }
+
+    document.getElementById("q").addEventListener("input", e => { query = e.target.value; render(); });
+    document.getElementById("btnReload").addEventListener("click", loadChg);
+    document.getElementById("btnReset").addEventListener("click", () => { query = ""; activeSector = "すべて"; document.getElementById("q").value = ""; renderChips(); render(); });
+
+    const dlg = document.getElementById("dlg");
+    document.getElementById("btnJson").addEventListener("click", () => dlg.showModal());
+    document.getElementById("dlgCancel").addEventListener("click", () => dlg.close());
+    document.getElementById("dlgApply").addEventListener("click", () => {
+      try {
+        const data = JSON.parse(document.getElementById("jsonInput").value);
+        rates = data.rates || data;
+        document.getElementById("status").textContent = `手動反映（${Object.keys(rates).length}銘柄）`;
+        render();
+        dlg.close();
+      } catch {
+        alert("JSON形式を確認してください。");
+      }
+    });
+
+    renderChips();
+    loadChg();
+  </script>
+</body>
+</html>
